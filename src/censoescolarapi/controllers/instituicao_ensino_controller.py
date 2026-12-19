@@ -9,7 +9,7 @@ from censoescolarapi.schemas.instituicao_ensino import (
     InstituicaoEnsinoLista,
     InstituicaoEnsinoSaida,
 )
-from censoescolarapi.schemas.paginacao import Paginacao
+from censoescolarapi.schemas.paginacao import ListagemInstituicoesQuery
 from censoescolarapi.services.instituicao_ensino_service import (
     InstituicaoEnsinoService,
     get_instituicao_ensino_service,
@@ -25,18 +25,19 @@ def nao_encontrada():
     return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content=NAO_ENCONTRADA)
 
 @router.get("", response_model=InstituicaoEnsinoLista)
-def listar(paginacao: Annotated[Paginacao, Query()], service: Service):
+def listar(paginacao: Annotated[ListagemInstituicoesQuery, Query()], service: Service):
     page = paginacao.page
     per_page = paginacao.per_page
     logger.info(f"Listando as Instituições de Ensino - página {page} com {per_page} registros")
 
-    resultado = service.get_all(page, per_page)
+    resultado = service.get_all(page, per_page, paginacao.nu_ano_censo)
 
     logger.info("Finalizando o processamento da Listagem")
     return resultado
 
 
-@router.post("", response_model=InstituicaoEnsinoSaida, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=InstituicaoEnsinoSaida, status_code=status.HTTP_201_CREATED,
+             responses={409: {"description": "Instituição já cadastrada para o ano informado"}})
 def criar(instituicao: InstituicaoEnsinoEntrada, service: Service):
     return service.create(instituicao.model_dump())
 
@@ -51,7 +52,8 @@ def buscar(id: int, service: Service):
     return instituicao
 
 
-@router.put("/{id}", response_model=InstituicaoEnsinoSaida, responses={404: {"description": "Instituição de ensino não encontrada"}})
+@router.put("/{id}", response_model=InstituicaoEnsinoSaida,
+            responses={404: {"description": "Instituição de ensino não encontrada"}, 409: {"description": "Instituição já cadastrada para o ano informado"}})
 def atualizar(id: int, instituicao: InstituicaoEnsinoEntrada, service: Service):
     atualizada = service.update(id, instituicao.model_dump(exclude_unset=True))
 

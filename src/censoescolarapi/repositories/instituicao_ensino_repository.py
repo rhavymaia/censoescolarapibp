@@ -1,7 +1,11 @@
 from psycopg2 import Error as DatabaseError
+from psycopg2.errors import UniqueViolation
 
 from censoescolarapi.helpers.database import Database
 from censoescolarapi.models.instituicao_ensino import InstituicaoEnsino
+from censoescolarapi.services.excecoes import ConflitoError
+
+MENSAGEM_DUPLICADA = "Instituição já cadastrada para o ano informado"
 
 # Campos obrigatórios: sempre gravados no INSERT e no UPDATE.
 CAMPOS_OBRIGATORIOS = (
@@ -29,17 +33,18 @@ class InstituicaoEnsinoRepository():
         colunas = [coluna.name for coluna in cursor.description]
         return InstituicaoEnsino(**dict(zip(colunas, row)))
 
-    def getInstituicoes(self, limit, offset):
+    def getInstituicoes(self, limit, offset, nu_ano_censo=None):
         connection = self.db.connection
         try:
+            filtro_ano = "AND nu_ano_censo = %(ano)s" if nu_ano_censo is not None else ""
             cursor = connection.cursor()
             cursor.execute(f"""
                 SELECT {COLUNAS_SELECT}
                 FROM tb_instituicao_ensino
-                WHERE deleted_at IS NULL
+                WHERE deleted_at IS NULL {filtro_ano}
                 ORDER BY id
-                LIMIT %s OFFSET %s
-            """, (limit, offset))
+                LIMIT %(limit)s OFFSET %(offset)s
+            """, {"ano": nu_ano_censo, "limit": limit, "offset": offset})
             rows = cursor.fetchall()
 
             return [self.row_to_instituicao(cursor, row) for row in rows]
@@ -47,15 +52,16 @@ class InstituicaoEnsinoRepository():
             connection.rollback()
             raise
 
-    def countInstituicoes(self):
+    def countInstituicoes(self, nu_ano_censo=None):
         connection = self.db.connection
         try:
+            filtro_ano = "AND nu_ano_censo = %(ano)s" if nu_ano_censo is not None else ""
             cursor = connection.cursor()
-            cursor.execute("""
+            cursor.execute(f"""
                 SELECT COUNT(id)
                 FROM tb_instituicao_ensino
-                WHERE deleted_at IS NULL
-            """)
+                WHERE deleted_at IS NULL {filtro_ano}
+            """, {"ano": nu_ano_censo})
             return cursor.fetchone()[0]
         except DatabaseError:
             connection.rollback()
@@ -80,7 +86,31 @@ class InstituicaoEnsinoRepository():
             connection.rollback()
             raise
 
-    def getIndicadores(self, co_uf=None):
+    def getAnoMaisRecente(self):
+        connection = self.db.connection
+        try:
+            cursor = connection.cursor()
+            cursor.execute("SELECT MAX(nu_ano_censo) FROM tb_instituicao_ensino WHERE deleted_at IS NULL")
+            return cursor.fetchone()[0]
+        except DatabaseError:
+            connection.rollback()
+            raise
+
+    def existeAno(self, nu_ano_censo):
+        connection = self.db.connection
+        try:
+            cursor = connection.cursor()
+            cursor.execute("""
+                SELECT 1 FROM tb_instituicao_ensino
+                WHERE nu_ano_censo = %s AND deleted_at IS NULL
+                LIMIT 1
+            """, (nu_ano_censo,))
+            return cursor.fetchone() is not None
+        except DatabaseError:
+            connection.rollback()
+            raise
+
+    def getIndicadores(self, nu_ano_censo, co_uf=None):
         connection = self.db.connection
         try:
             filtro_uf = "AND co_uf = %(co_uf)s" if co_uf is not None else ""
@@ -96,8 +126,8 @@ class InstituicaoEnsinoRepository():
                     COUNT(*) FILTER (WHERE in_agua_potavel IS TRUE) AS qt_agua_potavel,
                     COUNT(*) FILTER (WHERE in_esgoto_inexistente IS FALSE) AS qt_esgoto
                 FROM tb_instituicao_ensino
-                WHERE deleted_at IS NULL {filtro_uf}
-            """, {"co_uf": co_uf})
+                WHERE deleted_at IS NULL AND nu_ano_censo = %(ano)s {filtro_uf}
+            """, {"co_uf": co_uf, "ano": nu_ano_censo})
             colunas = [coluna.name for coluna in cursor.description]
             return dict(zip(colunas, cursor.fetchone()))
         except DatabaseError:
@@ -119,6 +149,9 @@ class InstituicaoEnsinoRepository():
             connection.commit()
 
             return self.getInstituicao(id)
+        except UniqueViolation:
+            connection.rollback()
+            raise ConflitoError(MENSAGEM_DUPLICADA)
         except DatabaseError:
             connection.rollback()
             raise
@@ -143,6 +176,9 @@ class InstituicaoEnsinoRepository():
             connection.commit()
 
             return self.getInstituicao(id)
+        except UniqueViolation:
+            connection.rollback()
+            raise ConflitoError(MENSAGEM_DUPLICADA)
         except DatabaseError:
             connection.rollback()
             raise

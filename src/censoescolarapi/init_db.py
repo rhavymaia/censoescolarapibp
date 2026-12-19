@@ -1,10 +1,16 @@
 """Recria as tabelas e carrega os dados.
 
 Uso:
-    uv run init-db [caminho dos microdados]
+    uv run init-db [microdados ...]
 
-O caminho pode ser o .zip dos microdados do Censo Escolar (INEP) ou a pasta com os CSVs.
-Também pode vir da variável CENSO_DADOS no .env. Sem caminho, carrega o seed instituicoes.json.
+Cada argumento é o .zip dos microdados do Censo Escolar (INEP) de um ano, ou a pasta com os CSVs.
+Também podem vir da variável CENSO_DADOS no .env, separados por ":".
+Sem nenhum, carrega o seed instituicoes.json.
+
+Formatos suportados (detectados pelos arquivos presentes):
+    - "ed_basica" (2021 a 2024): microdados_ed_basica_AAAA.csv, com matrícula e infraestrutura
+      no mesmo arquivo, e suplemento_cursos_tecnicos_AAAA.csv (só a partir de 2023).
+    - "tabelas" (2025): Tabela_Matricula, Tabela_Escola e Tabela_Curso_Tecnico.
 
 ATENÇÃO: apaga e recria tb_instituicao_ensino, tb_curso_tecnico, tb_instituicao_curso,
 tb_uf e tb_municipio.
@@ -12,6 +18,7 @@ tb_uf e tb_municipio.
 import csv
 import io
 import os
+import re
 import sys
 import zipfile
 from contextlib import contextmanager
@@ -26,14 +33,16 @@ from censoescolarapi.helpers.logger import logger
 # Raiz do projeto: src/censoescolarapi/init_db.py -> ../../
 RAIZ = Path(__file__).resolve().parents[2]
 
-ANO_CENSO = 2025
 TAMANHO_LOTE = 5000
 
-ARQUIVO_ESCOLA = "Tabela_Escola_2025_V2.csv"
-ARQUIVO_MATRICULA = "Tabela_Matricula_2025_V2.csv"
-ARQUIVO_CURSO_TECNICO = "Tabela_Curso_Tecnico_2025_V2.csv"
+# Arquivos de cada formato (nome do arquivo, sem a pasta; sem diferenciar maiúsculas)
+PADRAO_ED_BASICA = re.compile(r"microdados_ed_basica_(\d{4})\.csv$", re.IGNORECASE)
+PADRAO_SUPLEMENTO_CURSOS = re.compile(r"suplemento_cursos_tecnicos_(\d{4})\.csv$", re.IGNORECASE)
+PADRAO_TABELA_MATRICULA = re.compile(r"Tabela_Matricula_(\d{4})(_V\d+)?\.csv$", re.IGNORECASE)
+PADRAO_TABELA_ESCOLA = re.compile(r"Tabela_Escola_(\d{4})(_V\d+)?\.csv$", re.IGNORECASE)
+PADRAO_TABELA_CURSO = re.compile(r"Tabela_Curso_Tecnico_(\d{4})(_V\d+)?\.csv$", re.IGNORECASE)
 
-# Tabela_Matricula -> tb_instituicao_ensino
+# Colunas de matrícula -> tb_instituicao_ensino
 COLUNAS_MATRICULA = {
     "NO_ENTIDADE": "no_entidade",
     "CO_ENTIDADE": "co_entidade",
@@ -53,7 +62,7 @@ COLUNAS_MATRICULA = {
 }
 COLUNAS_INTEIRAS = {"co_uf", "co_municipio", "nu_ano_censo"}
 
-# Tabela_Escola -> indicadores de infraestrutura
+# Colunas de infraestrutura
 COLUNAS_INFRAESTRUTURA = {
     "IN_INTERNET": "in_internet",
     "IN_BIBLIOTECA": "in_biblioteca",
@@ -81,26 +90,77 @@ def para_bool(valor):
     return valor == "1"
 
 
+# ---------------------------------------------------------------------------
+# Leitura dos microdados (zip ou pasta)
+# ---------------------------------------------------------------------------
 class Microdados:
     def __init__(self, caminho):
         self.caminho = Path(caminho)
-        self.zip = zipfile.ZipFile(self.caminho) if self.caminho.is_file() else None
+        if self.caminho.is_file():
+            self.zip = zipfile.ZipFile(self.caminho)
+            self.arquivos = [n for n in self.zip.namelist() if n.lower().endswith(".csv")]
+        else:
+            self.zip = None
+            self.arquivos = [str(p) for p in self.caminho.rglob("*") if p.suffix.lower() == ".csv"]
+
+        self.ed_basica = self._procurar(PADRAO_ED_BASICA)
+        self.suplemento_cursos = self._procurar(PADRAO_SUPLEMENTO_CURSOS)
+        self.tabela_matricula = self._procurar(PADRAO_TABELA_MATRICULA)
+        self.tabela_escola = self._procurar(PADRAO_TABELA_ESCOLA)
+        self.tabela_curso = self._procurar(PADRAO_TABELA_CURSO)
+
+        if self.ed_basica:
+            self.formato = "ed_basica"
+            self.ano = int(PADRAO_ED_BASICA.search(self.ed_basica).group(1))
+        elif self.tabela_matricula and self.tabela_escola:
+            self.formato = "tabelas"
+            self.ano = int(PADRAO_TABELA_MATRICULA.search(self.tabela_matricula).group(1))
+        else:
+            raise ValueError(f"{self.caminho}: formato de microdados não reconhecido")
+
+    def __str__(self):
+        return f"{self.caminho.name} ({self.ano}, formato {self.formato})"
+
+    def _procurar(self, padrao):
+        return next((a for a in self.arquivos if padrao.search(a.rsplit("/", 1)[-1])), None)
 
     @contextmanager
-    def abrir(self, nome_arquivo):
+    def abrir(self, arquivo):
         if self.zip:
-            membro = next((n for n in self.zip.namelist() if n.endswith("/" + nome_arquivo)), None)
-            if membro is None:
-                raise FileNotFoundError(f"{nome_arquivo} não encontrado em {self.caminho}")
-            with self.zip.open(membro) as binario:
+            with self.zip.open(arquivo) as binario:
                 yield io.TextIOWrapper(binario, encoding="latin1", newline="")
         else:
-            with open(self.caminho / nome_arquivo, encoding="latin1", newline="") as arquivo:
-                yield arquivo
+            with open(arquivo, encoding="latin1", newline="") as texto:
+                yield texto
 
-    def linhas(self, nome_arquivo):
-        with self.abrir(nome_arquivo) as arquivo:
-            yield from csv.DictReader(arquivo, delimiter=";")
+    def linhas(self, arquivo):
+        logger.info(f"Lendo {arquivo.rsplit('/', 1)[-1]}")
+        with self.abrir(arquivo) as texto:
+            yield from csv.DictReader(texto, delimiter=";")
+
+    # Fontes comuns aos dois formatos -------------------------------------
+    def linhas_escola(self):
+        """Linhas com matrícula + infraestrutura de cada escola."""
+        if self.formato == "ed_basica":
+            # Um arquivo só, com tudo.
+            yield from self.linhas(self.ed_basica)
+            return
+
+        # 2025: infraestrutura em Tabela_Escola, matrícula em Tabela_Matricula.
+        infraestrutura = {
+            linha["CO_ENTIDADE"]: {c: linha[c] for c in COLUNAS_INFRAESTRUTURA}
+            for linha in self.linhas(self.tabela_escola)
+        }
+        vazio = dict.fromkeys(COLUNAS_INFRAESTRUTURA, "")
+        for linha in self.linhas(self.tabela_matricula):
+            yield {**linha, **infraestrutura.get(linha["CO_ENTIDADE"], vazio)}
+
+    def linhas_cursos(self):
+        arquivo = self.suplemento_cursos or self.tabela_curso
+        if arquivo is None:
+            logger.warning(f"{self.ano}: microdados sem arquivo de cursos técnicos")
+            return
+        yield from self.linhas(arquivo)
 
 
 # ---------------------------------------------------------------------------
@@ -142,37 +202,20 @@ def inserir_em_lotes(cursor, tabela, colunas, registros):
     return len(registros)
 
 
-def mapa(cursor, sql):
-    cursor.execute(sql)
-    return dict(cursor.fetchall())
-
-
-# ---------------------------------------------------------------------------
-# Carga dos microdados
-# ---------------------------------------------------------------------------
-def ler_infraestrutura(microdados):
-    logger.info(f"Lendo {ARQUIVO_ESCOLA}")
-    infraestrutura = {}
-    for linha in microdados.linhas(ARQUIVO_ESCOLA):
-        infraestrutura[linha["CO_ENTIDADE"]] = {
-            destino: para_bool(linha[origem])
-            for origem, destino in COLUNAS_INFRAESTRUTURA.items()
-        }
-    logger.info(f"{len(infraestrutura)} escolas com dados de infraestrutura")
-    return infraestrutura
-
-
 def carregar_instituicoes(cursor, microdados):
-    infraestrutura = ler_infraestrutura(microdados)
-    vazio = dict.fromkeys(COLUNAS_INFRAESTRUTURA.values())
-
-    logger.info(f"Lendo {ARQUIVO_MATRICULA}")
     registros = []
     vistos = set()
-    for linha in microdados.linhas(ARQUIVO_MATRICULA):
+    sem_matricula = 0
+    for linha in microdados.linhas_escola():
+        # Mesmo critério nos dois formatos: só escolas com matrícula na educação básica
+        # (a Tabela_Matricula de 2025 já vem assim; o ed_basica traz também paralisadas e extintas).
+        if para_int(linha["QT_MAT_BAS"], 0) <= 0:
+            sem_matricula += 1
+            continue
+
         co_entidade = linha["CO_ENTIDADE"]
         if co_entidade in vistos:
-            logger.warning(f"CO_ENTIDADE {co_entidade} repetido - ignorado")
+            logger.warning(f"{microdados.ano}: CO_ENTIDADE {co_entidade} repetido - ignorado")
             continue
         vistos.add(co_entidade)
 
@@ -184,34 +227,29 @@ def carregar_instituicoes(cursor, microdados):
             elif destino in COLUNAS_INTEIRAS:
                 valor = para_int(valor)
             registro[destino] = valor
-        registro.update(infraestrutura.get(co_entidade, vazio))
+        for origem, destino in COLUNAS_INFRAESTRUTURA.items():
+            registro[destino] = para_bool(linha[origem])
         registros.append(registro)
 
     total = inserir_em_lotes(cursor, "tb_instituicao_ensino", COLUNAS_INSTITUICAO, registros)
-    logger.info(f"{total} instituições inseridas")
+    logger.info(f"{microdados.ano}: {total} instituições inseridas ({sem_matricula} sem matrícula ignoradas)")
 
 
-def carregar_cursos(cursor, microdados):
-    ids_instituicao = mapa(cursor, "SELECT co_entidade, id FROM tb_instituicao_ensino")
-
-    logger.info(f"Lendo {ARQUIVO_CURSO_TECNICO}")
-    catalogo = {}
-    vinculos = {}
-    for linha in microdados.linhas(ARQUIVO_CURSO_TECNICO):
+def ler_cursos(microdados, catalogo, vinculos):
+    """Acumula o catálogo de cursos e os vínculos (co_entidade, ano, co_curso) -> [qt_cursos, qt_matriculas]."""
+    for linha in microdados.linhas_cursos():
         co_curso = para_int(linha["CO_CURSO_EDUC_PROFISSIONAL"])
         if co_curso is None:
             continue
-        catalogo.setdefault(co_curso, {
+        # Os anos são lidos em ordem crescente: fica o nome do ano mais recente.
+        catalogo[co_curso] = {
             "co_curso": co_curso,
             "nome": linha["NO_CURSO_EDUC_PROFISSIONAL"],
             "codigo_area": para_int(linha["ID_AREA_CURSO_PROFISSIONAL"]),
             "nome_area": linha["NO_AREA_CURSO_PROFISSIONAL"] or None,
-        })
+        }
 
-        instituicao_id = ids_instituicao.get(linha["CO_ENTIDADE"])
-        if instituicao_id is None:
-            continue
-        chave = (instituicao_id, co_curso)
+        chave = (linha["CO_ENTIDADE"], microdados.ano, co_curso)
         qt_curso = para_int(linha["QT_CURSO_TEC"], 0)
         qt_mat = para_int(linha["QT_MAT_CURSO_TEC"], 0)
         if chave in vinculos:
@@ -220,22 +258,48 @@ def carregar_cursos(cursor, microdados):
         else:
             vinculos[chave] = [qt_curso, qt_mat]
 
+
+def carregar_cursos(cursor, catalogo, vinculos):
     inserir_em_lotes(cursor, "tb_curso_tecnico", COLUNAS_CURSO, list(catalogo.values()))
     logger.info(f"{len(catalogo)} cursos técnicos inseridos")
 
-    ids_curso = mapa(cursor, "SELECT co_curso, id FROM tb_curso_tecnico")
-    registros = [
-        {
+    cursor.execute("SELECT co_curso, id FROM tb_curso_tecnico")
+    ids_curso = dict(cursor.fetchall())
+    cursor.execute("SELECT co_entidade, nu_ano_censo, id FROM tb_instituicao_ensino")
+    ids_instituicao = {(co_entidade, ano): id for co_entidade, ano, id in cursor.fetchall()}
+
+    registros = []
+    sem_instituicao = 0
+    for (co_entidade, ano, co_curso), (qt_curso, qt_mat) in vinculos.items():
+        instituicao_id = ids_instituicao.get((co_entidade, ano))
+        if instituicao_id is None:
+            sem_instituicao += 1
+            continue
+        registros.append({
             "instituicao_ensino_id": instituicao_id,
             "curso_id": ids_curso[co_curso],
-            "ano_censo": ANO_CENSO,
+            "ano_censo": ano,
             "quantidade_cursos": qt_curso,
             "quantidade_matriculas": qt_mat,
-        }
-        for (instituicao_id, co_curso), (qt_curso, qt_mat) in vinculos.items()
-    ]
+        })
+
     total = inserir_em_lotes(cursor, "tb_instituicao_curso", COLUNAS_VINCULO, registros)
-    logger.info(f"{total} vínculos instituição x curso inseridos")
+    logger.info(f"{total} vínculos instituição x curso inseridos ({sem_instituicao} sem instituição carregada)")
+
+
+def carregar_microdados(cursor, caminhos):
+    fontes = sorted((Microdados(c) for c in caminhos), key=lambda m: m.ano)
+    anos = [m.ano for m in fontes]
+    if len(anos) != len(set(anos)):
+        raise ValueError(f"Mais de um arquivo para o mesmo ano: {anos}")
+
+    catalogo, vinculos = {}, {}
+    for microdados in fontes:
+        logger.info(f"Carregando {microdados}")
+        carregar_instituicoes(cursor, microdados)
+        ler_cursos(microdados, catalogo, vinculos)
+
+    carregar_cursos(cursor, catalogo, vinculos)
 
 
 # ---------------------------------------------------------------------------
@@ -253,19 +317,19 @@ def carregar_seed_json(cursor):
 
 
 def main():
-    caminho = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CENSO_DADOS")
+    caminhos = sys.argv[1:] or [c for c in os.environ.get("CENSO_DADOS", "").split(os.pathsep) if c]
+
+    inexistentes = [c for c in caminhos if not Path(c).exists()]
+    if inexistentes:
+        sys.exit(f"Caminho(s) não encontrado(s): {', '.join(inexistentes)}")
 
     connection = get_connection()
     try:
         recriar_tabelas(connection)
         with connection.cursor() as cursor:
-            if caminho and Path(caminho).exists():
-                microdados = Microdados(caminho)
-                carregar_instituicoes(cursor, microdados)
-                carregar_cursos(cursor, microdados)
+            if caminhos:
+                carregar_microdados(cursor, caminhos)
             else:
-                if caminho:
-                    logger.warning(f"Caminho {caminho} não encontrado")
                 carregar_seed_json(cursor)
         connection.commit()
         logger.info("Carga concluída")

@@ -28,8 +28,8 @@ class LocalidadeRepository():
             connection.rollback()
             raise
 
-    def getResumoMunicipios(self, limit, offset):
-        """Todos os municípios (inclusive os sem instituição, com zero), com o total de instituições e matrículas."""
+    def getResumoMunicipios(self, nu_ano_censo, limit, offset):
+        """Todos os municípios (inclusive os sem instituição, com zero), com o total de instituições e matrículas do ano."""
         connection = self.db.connection
         try:
             cursor = connection.cursor()
@@ -47,12 +47,12 @@ class LocalidadeRepository():
                            COUNT(id)       AS qt_instituicao_ensino,
                            SUM(qt_mat_bas) AS qt_matricula
                     FROM tb_instituicao_ensino
-                    WHERE deleted_at IS NULL
+                    WHERE deleted_at IS NULL AND nu_ano_censo = %s
                     GROUP BY co_municipio
                 ) r ON r.co_municipio = m.co_municipio
                 ORDER BY m.co_municipio
                 LIMIT %s OFFSET %s
-            """, (limit, offset))
+            """, (nu_ano_censo, limit, offset))
             colunas = [coluna.name for coluna in cursor.description]
             return [dict(zip(colunas, row)) for row in cursor.fetchall()]
         except DatabaseError:

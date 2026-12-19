@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from psycopg2 import Error as DatabaseError
 
 from censoescolarapi.helpers.logger import logger
-from censoescolarapi.services.excecoes import NaoEncontradoError
+from censoescolarapi.services.excecoes import ConflitoError, NaoEncontradoError
 
 CAMPOS_PAGINACAO = {"page", "per_page"}
 
@@ -40,6 +40,10 @@ async def nao_encontrado_handler(request: Request, exc: NaoEncontradoError):
     return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"mensagem": str(exc)})
 
 
+async def conflito_handler(request: Request, exc: ConflitoError):
+    return JSONResponse(status_code=status.HTTP_409_CONFLICT, content={"mensagem": str(exc)})
+
+
 async def database_error_handler(request: Request, exc: DatabaseError):
     logger.error(f"Erro de banco em {request.method} {request.url.path}: {exc}")
     return JSONResponse(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -50,3 +54,4 @@ def register_error_handlers(app: FastAPI):
     app.add_exception_handler(RequestValidationError, validation_error_handler)
     app.add_exception_handler(DatabaseError, database_error_handler)
     app.add_exception_handler(NaoEncontradoError, nao_encontrado_handler)
+    app.add_exception_handler(ConflitoError, conflito_handler)

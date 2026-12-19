@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS tb_instituicao_ensino (
     deleted_at TIMESTAMP NULL
 );
 
+-- Uma linha por escola por ano do censo (entre as não removidas: o DELETE é lógico).
+CREATE UNIQUE INDEX IF NOT EXISTS uk_instituicao_ensino_entidade_ano
+    ON tb_instituicao_ensino (co_entidade, nu_ano_censo) WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS ix_instituicao_ensino_ano ON tb_instituicao_ensino (nu_ano_censo);
+CREATE INDEX IF NOT EXISTS ix_instituicao_ensino_ano_municipio ON tb_instituicao_ensino (nu_ano_censo, co_municipio);
 CREATE INDEX IF NOT EXISTS ix_instituicao_ensino_co_uf ON tb_instituicao_ensino (co_uf);
 CREATE INDEX IF NOT EXISTS ix_instituicao_ensino_co_municipio ON tb_instituicao_ensino (co_municipio);
 CREATE INDEX IF NOT EXISTS ix_instituicao_ensino_co_entidade ON tb_instituicao_ensino (co_entidade);

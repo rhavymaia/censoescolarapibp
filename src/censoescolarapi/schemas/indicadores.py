@@ -1,16 +1,23 @@
 from pydantic import BaseModel, ConfigDict
 
-from censoescolarapi.schemas.paginacao import PaginacaoInfo
+from censoescolarapi.schemas.paginacao import Paginacao, PaginacaoInfo
 
 
 class IndicadoresQuery(BaseModel):
-    """co_uf (código IBGE da UF) é opcional: sem ele, os indicadores são de todo o país."""
+    """Ambos opcionais. Sem co_uf (código IBGE da UF): todo o país. Sem nu_ano_censo: ano mais recente carregado."""
     model_config = ConfigDict(extra="ignore")
 
     co_uf: int | None = None
+    nu_ano_censo: int | None = None
+
+
+class ResumoMunicipioQuery(Paginacao):
+    """Sem nu_ano_censo: ano mais recente carregado."""
+    nu_ano_censo: int | None = None
 
 
 class Indicadores(BaseModel):
+    nu_ano_censo: int
     qt_instituicao_ensino: int
     qt_internet: int
     qt_biblioteca: int
@@ -31,5 +38,6 @@ class ResumoMunicipio(BaseModel):
 
 
 class ResumoMunicipioLista(BaseModel):
+    nu_ano_censo: int
     data: list[ResumoMunicipio]
     pagination: PaginacaoInfo

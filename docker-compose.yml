@@ -1,3 +1,6 @@
+# Nome fixo do projeto: o container e o volume não dependem do nome da pasta.
+name: censoescolarapi
+
 services:
   postgres:
     image: postgres:17-alpine

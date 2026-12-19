@@ -13,7 +13,7 @@ router = APIRouter(prefix="/instituicoesensino", tags=["indicadores"])
 
 
 @router.get("/indicadores", response_model=Indicadores,
-            responses={404: {"description": "UF não encontrada"}})
+            responses={404: {"description": "UF ou ano do censo não encontrado"}})
 def get(params: Annotated[IndicadoresQuery, Query()],
         service: Annotated[InstituicaoEnsinoService, Depends(get_instituicao_ensino_service)]):
-    return service.get_indicadores(params.co_uf)
+    return service.get_indicadores(params.co_uf, params.nu_ano_censo)
