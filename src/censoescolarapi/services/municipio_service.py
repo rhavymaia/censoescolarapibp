@@ -19,10 +19,14 @@ class MunicipioService():
 
     def get_resumo(self, page=PAGE_DEFAULT, per_page=PER_PAGE_DEFAULT, nu_ano_censo=None):
         ano = resolver_ano(self.instituicaoEnsinoRepository, nu_ano_censo)
+        
         logger.info(f"Resumo dos municípios em {ano} - página {page} com {per_page} registros")
+        
         offset = (page - 1) * per_page
+        
         itens = self.localidadeRepository.getResumoMunicipios(ano, per_page, offset)
         total = self.localidadeRepository.countMunicipios()
+        
         return {"nu_ano_censo": ano, **montar_pagina(itens, total, page, per_page)}
 
 

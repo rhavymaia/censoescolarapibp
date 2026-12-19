@@ -18,11 +18,14 @@ class LocalidadeRepository():
             connection.rollback()
             raise
 
-    def countMunicipios(self):
+    def countMunicipios(self, co_uf=None):
         connection = self.db.connection
         try:
             cursor = connection.cursor()
-            cursor.execute("SELECT COUNT(id) FROM tb_municipio")
+            if co_uf is None:
+                cursor.execute("SELECT COUNT(id) FROM tb_municipio")
+            else:
+                cursor.execute("SELECT COUNT(id) FROM tb_municipio WHERE co_uf = %s", (co_uf,))
             return cursor.fetchone()[0]
         except DatabaseError:
             connection.rollback()
@@ -58,3 +61,35 @@ class LocalidadeRepository():
         except DatabaseError:
             connection.rollback()
             raise
+
+    def _listar(self, sql, params=()):
+        connection = self.db.connection
+        try:
+            cursor = connection.cursor()
+            cursor.execute(sql, params)
+            colunas = [coluna.name for coluna in cursor.description]
+            return [dict(zip(colunas, row)) for row in cursor.fetchall()]
+        except DatabaseError:
+            connection.rollback()
+            raise
+
+    def getUfs(self):
+        return self._listar('SELECT co_uf, no_uf FROM tb_uf ORDER BY no_uf COLLATE "pt-BR-x-icu"')
+
+    def getMunicipiosPorUf(self, co_uf):
+        return self._listar("""
+            SELECT co_municipio, no_municipio, co_uf
+            FROM tb_municipio
+            WHERE co_uf = %s
+            ORDER BY no_municipio COLLATE "pt-BR-x-icu"
+        """, (co_uf,))
+
+    def getMunicipios(self, limit, offset, co_uf=None):
+        filtro_uf = "WHERE co_uf = %(co_uf)s" if co_uf is not None else ""
+        return self._listar(f"""
+            SELECT co_municipio, no_municipio, co_uf
+            FROM tb_municipio
+            {filtro_uf}
+            ORDER BY co_municipio
+            LIMIT %(limit)s OFFSET %(offset)s
+        """, {"co_uf": co_uf, "limit": limit, "offset": offset})

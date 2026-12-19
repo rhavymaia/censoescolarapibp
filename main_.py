@@ -4,4 +4,4 @@ app = FastAPI()
 
 @app.get("/")
 def index():
-    return {"version": "1.0.2"}
+    return {"version": "0.0.1"}
